@@ -503,7 +503,7 @@ def generar_pptx(reporte):
     layout = presentacion.slide_layouts[6]
 
     portada = presentacion.slides.add_slide(layout)
-    _estilo_slide(portada, "Análisis de la competencia", "Movilnet Intelligence")
+    _estilo_slide(portada, "Análisis de la competencia", "Movilnet ")
     _agregar_texto(portada, f"Reporte #{reporte.id}", 0.8, 2.35, 11.8, 0.8, 34, (31, 31, 31), True)
     _agregar_texto(portada, f"Tipo: {reporte.tipo_reporte.capitalize()}\nActualizado: {reporte.updated_at.strftime('%d/%m/%Y %H:%M')}", 0.85, 3.35, 5.5, 1.0, 16, (115, 115, 115))
     _agregar_texto(portada, "Inteligencia competitiva", 0.85, 6.55, 5, 0.3, 11, (201, 59, 59), True)
