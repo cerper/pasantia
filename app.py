@@ -15,6 +15,8 @@ from pptx.dml.color import RGBColor
 from pptx.util import Inches, Pt
 from dotenv import load_dotenv
 from PIL import Image
+from datetime import datetime, timezone
+
 from models.models import (
     CampanaImagen,
     EscenarioAccion,
@@ -381,7 +383,7 @@ def editar_reporte(reporte_id):
                         break
 
             reporte.estado = EstadoReporte.APROBADO
-            reporte.updated_at = datetime.utcnow()
+            reporte.updated_at = datetime.now(timezone.utc)
             db.session.commit()
             for ruta in imagenes_eliminadas:
                 ruta_archivo = os.path.join(app.config["UPLOAD_FOLDER"], os.path.basename(ruta))
@@ -403,14 +405,71 @@ def _agregar_texto(slide, texto, left, top, width, height, font_size=18, color=(
     marco.clear()
     marco.word_wrap = True
     for indice, parrafo_texto in enumerate(str(texto or "Sin información.").split("\n")):
-        parrafo = marco.paragraphs[0] if indice == 0 else marco.add_paragraph()
-        parrafo.text = parrafo_texto
-        parrafo.font.name = "Aptos"
-        parrafo.font.size = Pt(font_size)
-        parrafo.font.bold = bold
-        parrafo.font.color.rgb = RGBColor(*color)
-        parrafo.space_after = Pt(6)
+        if indice == 0:
+            parrafo = marco.paragraphs[0]
+            parrafo.text = parrafo_texto
+        else:
+            parrafo = marco.paragraphs[0]
+            parrafo.add_line_break()
+            parrafo.add_run().text = parrafo_texto
+    parrafo = marco.paragraphs[0]
+    for run in parrafo.runs:
+        run.font.name = "Aptos"
+        run.font.size = Pt(font_size)
+        run.font.bold = bold
+        run.font.color.rgb = RGBColor(*color)
+    parrafo.space_after = Pt(6)
     return caja
+
+
+def _paginar_texto(texto, max_caracteres, caracteres_por_linea, max_lineas):
+    """Divide el texto en partes consecutivas sin descartar caracteres."""
+    texto = str(texto or "Sin información.")
+    paginas = []
+
+    def contar_lineas(contenido):
+        lineas = 1
+        caracteres_linea = 0
+        for caracter in contenido:
+            if caracter == "\n":
+                lineas += 1
+                caracteres_linea = 0
+            else:
+                if caracteres_linea == caracteres_por_linea:
+                    lineas += 1
+                    caracteres_linea = 0
+                caracteres_linea += 1
+        return lineas
+
+    while len(texto) > max_caracteres or contar_lineas(texto) > max_lineas:
+        corte = min(len(texto), max_caracteres)
+        if contar_lineas(texto[:corte]) > max_lineas:
+            lineas = 1
+            caracteres_linea = 0
+            for indice, caracter in enumerate(texto[:corte]):
+                if caracter == "\n":
+                    lineas += 1
+                    caracteres_linea = 0
+                else:
+                    if caracteres_linea == caracteres_por_linea:
+                        lineas += 1
+                        caracteres_linea = 0
+                    caracteres_linea += 1
+                if lineas > max_lineas:
+                    corte = indice
+                    break
+
+        espacio = texto.rfind(" ", 0, corte)
+        if espacio > 0:
+            corte = espacio + 1
+        if corte <= 0:
+            corte = min(len(texto), max_caracteres)
+        paginas.append(texto[:corte])
+        texto = texto[corte:]
+
+    if texto or not paginas:
+        paginas.append(texto)
+    return paginas
 
 
 def _estilo_slide(slide, titulo, subtitulo=None):
@@ -449,31 +508,72 @@ def generar_pptx(reporte):
     _agregar_texto(portada, f"Tipo: {reporte.tipo_reporte.capitalize()}\nActualizado: {reporte.updated_at.strftime('%d/%m/%Y %H:%M')}", 0.85, 3.35, 5.5, 1.0, 16, (115, 115, 115))
     _agregar_texto(portada, "Inteligencia competitiva", 0.85, 6.55, 5, 0.3, 11, (201, 59, 59), True)
 
-    situacion = presentacion.slides.add_slide(layout)
-    _estilo_slide(situacion, "Situación actual", "Lectura comparativa de operadores")
-    for left, nombre, contenido in ((0.7, "Movistar", reporte.situacion_movistar), (6.85, "Digitel", reporte.situacion_digitel)):
-        panel = situacion.shapes.add_shape(5, Inches(left), Inches(1.75), Inches(5.75), Inches(4.7))
-        panel.fill.solid()
-        panel.fill.fore_color.rgb = RGBColor(255, 255, 255)
-        panel.line.color.rgb = RGBColor(229, 229, 229)
-        _agregar_texto(situacion, nombre, left + 0.3, 2.05, 5.1, 0.4, 20, (201, 59, 59), True)
-        _agregar_texto(situacion, contenido, left + 0.3, 2.65, 5.1, 3.3, 15)
+    paginas_situacion = (
+        _paginar_texto(reporte.situacion_movistar, 400, 48, 12),
+        _paginar_texto(reporte.situacion_digitel, 400, 48, 12),
+    )
+    for indice_pagina in range(max(map(len, paginas_situacion))):
+        situacion = presentacion.slides.add_slide(layout)
+        titulo = "Situación actual" if indice_pagina == 0 else "Situación actual (continuación)"
+        _estilo_slide(situacion, titulo, "Lectura comparativa de operadores")
+        for left, nombre, paginas in (
+            (0.7, "Movistar", paginas_situacion[0]),
+            (6.85, "Digitel", paginas_situacion[1]),
+        ):
+            panel = situacion.shapes.add_shape(5, Inches(left), Inches(1.75), Inches(5.75), Inches(4.7))
+            panel.fill.solid()
+            panel.fill.fore_color.rgb = RGBColor(255, 255, 255)
+            panel.line.color.rgb = RGBColor(229, 229, 229)
+            _agregar_texto(situacion, nombre, left + 0.3, 2.05, 5.1, 0.4, 20, (201, 59, 59), True)
+            if indice_pagina < len(paginas):
+                _agregar_texto(situacion, paginas[indice_pagina], left + 0.3, 2.65, 5.1, 3.3, 15)
 
     for indice, escenario in enumerate(reporte.escenarios, 1):
-        slide = presentacion.slides.add_slide(layout)
-        _estilo_slide(slide, f"Escenario {indice}: {escenario.categoria.value}", "Análisis y curso de acción estratégico")
-        _agregar_texto(slide, "ANÁLISIS", 0.8, 1.85, 5.8, 0.3, 11, (201, 59, 59), True)
-        _agregar_texto(slide, escenario.analisis, 0.8, 2.25, 5.7, 3.8, 17)
-        _agregar_texto(slide, "CURSO DE ACCIÓN", 6.95, 1.85, 5.5, 0.3, 11, (201, 59, 59), True)
-        _agregar_texto(slide, escenario.curso_accion, 6.95, 2.25, 5.55, 3.8, 17)
+        paginas_analisis = _paginar_texto(escenario.analisis, 400, 42, 12)
+        paginas_accion = _paginar_texto(escenario.curso_accion, 400, 42, 12)
+        total_paginas = max(len(paginas_analisis), len(paginas_accion))
+        for indice_pagina in range(total_paginas):
+            slide = presentacion.slides.add_slide(layout)
+            titulo = f"Escenario {indice}: {escenario.categoria.value}"
+            if total_paginas > 1:
+                titulo += f" (continuación {indice_pagina + 1}/{total_paginas})"
+            _estilo_slide(slide, titulo, "Análisis y curso de acción estratégico")
+            _agregar_texto(slide, "ANÁLISIS", 0.8, 1.85, 5.8, 0.3, 11, (201, 59, 59), True)
+            if indice_pagina < len(paginas_analisis):
+                _agregar_texto(slide, paginas_analisis[indice_pagina], 0.8, 2.25, 5.7, 3.8, 17)
+            _agregar_texto(slide, "CURSO DE ACCIÓN", 6.95, 1.85, 5.5, 0.3, 11, (201, 59, 59), True)
+            if indice_pagina < len(paginas_accion):
+                _agregar_texto(slide, paginas_accion[indice_pagina], 6.95, 2.25, 5.55, 3.8, 17)
 
     for seguimiento in reporte.seguimientos:
+        paginas_analisis = _paginar_texto(seguimiento.analisis, 180, 55, 6)
+        paginas_comentarios = _paginar_texto(seguimiento.comentarios, 130, 55, 4)
+        analisis_restante = "".join(paginas_analisis[1:])
+        comentarios_restantes = "".join(paginas_comentarios[1:])
+        continuaciones_analisis = _paginar_texto(analisis_restante, 500, 110, 6) if analisis_restante else []
+        continuaciones_comentarios = _paginar_texto(comentarios_restantes, 500, 110, 6) if comentarios_restantes else []
+
         slide = presentacion.slides.add_slide(layout)
         _estilo_slide(slide, f"Seguimiento de campaña: {seguimiento.operadora}", "Campañas, percepción y métricas")
         _agregar_texto(slide, "ANÁLISIS DE CAMPAÑA", 0.8, 1.8, 5.7, 0.3, 11, (201, 59, 59), True)
-        _agregar_texto(slide, seguimiento.analisis, 0.8, 2.2, 5.7, 1.8, 15)
+        _agregar_texto(slide, paginas_analisis[0], 0.8, 2.2, 5.7, 1.8, 15)
         _agregar_texto(slide, "COMENTARIOS DE USUARIOS", 0.8, 4.25, 5.7, 0.3, 11, (201, 59, 59), True)
-        _agregar_texto(slide, seguimiento.comentarios, 0.8, 4.65, 5.7, 1.3, 15)
+        _agregar_texto(slide, paginas_comentarios[0], 0.8, 4.65, 5.7, 1.3, 15)
+
+        for indice_pagina in range(max(len(continuaciones_analisis), len(continuaciones_comentarios))):
+            slide = presentacion.slides.add_slide(layout)
+            _estilo_slide(
+                slide,
+                f"Seguimiento de campaña: {seguimiento.operadora} (continuación)",
+                f"Contenido adicional · Lámina {indice_pagina + 1}",
+            )
+            if indice_pagina < len(continuaciones_analisis):
+                _agregar_texto(slide, "ANÁLISIS DE CAMPAÑA", 0.8, 1.8, 11.8, 0.3, 11, (201, 59, 59), True)
+                _agregar_texto(slide, continuaciones_analisis[indice_pagina], 0.8, 2.2, 11.8, 1.8, 15)
+            if indice_pagina < len(continuaciones_comentarios):
+                _agregar_texto(slide, "COMENTARIOS DE USUARIOS", 0.8, 4.25, 11.8, 0.3, 11, (201, 59, 59), True)
+                _agregar_texto(slide, continuaciones_comentarios[indice_pagina], 0.8, 4.65, 11.8, 1.8, 15)
+
         rutas_imagenes = [
             os.path.join(app.config["UPLOAD_FOLDER"], os.path.basename(imagen.ruta_imagen))
             for imagen in seguimiento.imagenes
